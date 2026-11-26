@@ -4,28 +4,24 @@ presents its results (PDF builder, UI). This module only needs the standard libr
 
 storyboard.json layout (all image paths are relative to the JSON file's folder):
 {
-  "version": 1,
+  "version": 2,
   "title": "Lecture title",
   "source": "where the video came from",
   "sections": [
     {
       "start": 0.0, "end": 21.3, "speaker": "Professor", "text": "what was said",
-      "snapshots": [
-        {"time": 3, "image": "../keyframes/x/keyframe_00m_03s.jpg",
-         "blocks": [{"text": "OCR text/LaTeX", "image": "../blocks/x/keyframe_00m_03s/block01.png"}]}
-      ]
+      "snapshots": [{"time": 22, "image": "../keyframes/x/keyframe_00m_22s.jpg"}]
     }
   ]
 }
 
-A section is the speech leading up to a board snapshot, followed by that snapshot. "blocks" is
-empty while board OCR is disabled.
+A section is the speech leading up to a board snapshot, followed by that snapshot.
 """
 import json
 import os
 from pathlib import Path
 
-STORYBOARD_VERSION = 1
+STORYBOARD_VERSION = 2
 
 
 def index_keyframes(keyframes_dir) -> dict:
@@ -81,7 +77,6 @@ def build_sections(sentences: list, keyframe_map: dict) -> list:
 def write_storyboard(
     sentences: list,
     keyframes_dir,
-    blocks_dir,
     output_path,
     title: str,
     source: str = None,
@@ -95,16 +90,7 @@ def write_storyboard(
 
     sections = build_sections(sentences, index_keyframes(keyframes_dir))
     for section in sections:
-        snapshots = []
-        for kf_sec, kf_path in section["snapshots"]:
-            blocks = []
-            blocks_json = Path(blocks_dir) / kf_path.stem / "blocks.json" if blocks_dir else None
-            if blocks_json and blocks_json.exists():
-                for b in json.loads(blocks_json.read_text(encoding="utf-8")):
-                    blocks.append({"text": b.get("text", ""), "image": rel(blocks_json.parent.resolve() / b["image"])})
-            snapshots.append({"time": kf_sec, "image": rel(kf_path), "blocks": blocks})
-
-        section["snapshots"] = snapshots
+        section["snapshots"] = [{"time": sec, "image": rel(path)} for sec, path in section["snapshots"]]
 
     data = {"version": STORYBOARD_VERSION, "title": title, "source": source, "sections": sections}
     out.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")

@@ -5,7 +5,7 @@
 [![Framework](https://img.shields.io/badge/Architecture-Modular%20Pipeline-brightgreen.svg)]()
 
 > **Senior Capstone Proof-of-Concept**  
-> An automated pipeline that turns a recorded chalk/whiteboard lecture into a study PDF. Give it a video file or a YouTube link; it transcribes the speech, captures each new state of the board, reads the writing on it, and lays all of it out in time order.
+> An automated pipeline that turns a recorded chalk/whiteboard lecture into a study PDF. Give it a video file or a YouTube link; it transcribes the speech, captures each new state of the board, and places each board image right after the speech it goes with.
 
 ---
 
@@ -24,12 +24,12 @@
 
 ## 🎯 Problem Overview
 
-STEM lecture videos present a dual-modality cognitive load: students struggle to simultaneously copy dense whiteboard derivations and follow spoken conceptual explanations. Traditional optical character recognition (OCR) fails on raw lecture video due to:
+STEM lecture videos present a dual-modality cognitive load: students struggle to simultaneously copy dense whiteboard derivations and follow spoken conceptual explanations. Digitizing raw lecture video is difficult due to:
 1. **Dynamic Lecturer Occlusion:** The instructor continually writes, steps in front of derivations, and introduces rapid motion artifacts.
 2. **Stroke Instability:** Writing is an incremental process. Extracting video frames mid-stroke produces fragmented, unintelligible equations.
 3. **Temporal Lead/Lag Discrepancies:** Instructors rarely speak math symbols simultaneously with writing. Explanations either precede writing (prospective) or follow completion (retrospective).
 
-**SynchroBoard** addresses these by capturing the board only when its writing has reached a new state (and, when the lecturer's hand never leaves the frame, by picking the clearest recent frame), segmenting each snapshot into lines, recognizing text and LaTeX per line, and placing every snapshot under the speech it accompanies.
+**SynchroBoard** addresses these by capturing the board only when its writing has reached a new state (and, when the lecturer's hand never leaves the frame, by picking the clearest recent frame), splitting the transcript at the snapshot times so each image follows the speech it accompanies. Board writing is kept as images; it is not converted to text, because handwritten math recognition proved too unreliable.
 
 ---
 
@@ -45,15 +45,9 @@ STEM lecture videos present a dual-modality cognitive load: students struggle to
       v                            v
  Whisper transcription       Keyframe extraction (ink-based)
  (word timestamps,           - board changes judged on the ink
-  pause-based paragraphs)      mask, not raw pixels
+  split into sentences)        mask, not raw pixels
       |                      - "settled" trigger + "progress"
       |                        trigger for hand-in-frame video
-      |                            |
-      |                            v
-      |                      Block segmentation (OpenCV XY-cut)
-      |                            |
-      |                            v
-      |                      Pix2Text OCR: prose + LaTeX
       |                            |
       +-------------+--------------+
                     v
@@ -64,12 +58,10 @@ STEM lecture videos present a dual-modality cognitive load: students struggle to
    pdf_builder.py        app.py (Streamlit)
 ```
 
-1. **Audio:** FFmpeg (bundled through `imageio-ffmpeg`) extracts 16 kHz mono audio; `openai-whisper` produces word-level timestamps that are grouped into paragraphs at pauses.
-2. **Keyframes** (`extractor.py`, `ink.py`): the board region is analyzed as an ink mask that is robust to lighting flicker and noise. A snapshot is saved when the ink has stayed unchanged for 3 s, or, if the writing never settles, when 20 s have passed and the board has changed by at least 10%. In the latter case the least-occluded recent frame (smallest hand/pen blob) is used. Blank boards and unchanged states are skipped.
-3. **Segmentation** (`board_segmenter.py`): classical OpenCV only. Ink is binarized, UI chrome and clipped edge fragments are dropped, and a recursive XY-cut splits the board at whitespace gaps into line-level blocks; stacked fractions are re-joined.
-4. **OCR** (`block_ocr.py`): Pix2Text reads each block as mixed prose and LaTeX, then number-spacing artifacts are cleaned up.
-5. **Storyboard** (`storyboard.py`): every keyframe is placed under the latest transcript paragraph that started at or before it, and everything is written to `storyboard.json`.
-6. **PDF** (`pdf_builder.py`): ReportLab layout with the transcript, the board snapshot, and the OCR text with formulas typeset. Text that is clearly broken is left out; the snapshot always shows the real board.
+1. **Audio:** FFmpeg (bundled through `imageio-ffmpeg`) extracts 16 kHz mono audio; `openai-whisper` produces word-level timestamps that are grouped into sentences.
+2. **Keyframes** (`extractor.py`, `ink.py`): frames spread over the whole video determine the board's background colour and region, and frames that don't show that surface (intros, face camera) are skipped. The board region is analyzed as an ink mask that is robust to lighting flicker and noise. A snapshot is saved when the ink has stayed unchanged for 3 s, or, if the writing never settles, when 15 s have passed. A snapshot is kept only if at least 10% of the ink changed or a noticeable amount of new ink appeared. In the latter case the least-occluded recent frame (smallest hand/pen blob) is used. Blank boards and unchanged states are skipped.
+3. **Storyboard** (`storyboard.py`): the transcript is split at the snapshot times. Each sentence goes with the first snapshot taken at or after its midpoint, and everything is written to `storyboard.json`.
+4. **PDF** (`pdf_builder.py`): ReportLab layout alternating each stretch of speech with the board snapshot that follows it.
 
 The PDF builder and the UI know nothing about the processing pipeline. They only read `storyboard.json` (layout documented in [storyboard.py](storyboard.py)), so either can be replaced independently.
 
@@ -85,14 +77,10 @@ Video-Lecture-Digitizer/
 ├── video_processor.py   # FFmpeg: audio extraction and 4 fps normalization
 ├── extractor.py         # Board ROI detection and ink-based keyframe extraction
 ├── ink.py               # Shared ink-mask / background-flattening helpers
-├── board_segmenter.py   # Keyframe -> line-level blocks (XY-cut)
-├── block_ocr.py         # Pix2Text text + LaTeX recognition per block
 ├── speech_to_text.py    # Whisper transcription and Markdown storyboard export
-├── storyboard.py        # storyboard.json contract, keyframe placement
+├── storyboard.py        # storyboard.json contract, transcript/snapshot alignment
 ├── pdf_builder.py       # storyboard.json -> PDF
 ├── workspace.py         # Per-instance temporary storage that is deleted on exit
-├── run_segmenter.py     # Dev helper: segment a processed keyframe folder
-├── run_ocr.py           # Dev helper: OCR a segmented keyframe folder
 ├── .streamlit/config.toml
 ├── requirements.txt
 └── data/
@@ -124,9 +112,7 @@ source .venv/bin/activate      # On Windows: .\.venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-The first run downloads model weights (Whisper from OpenAI, Pix2Text from Hugging Face), roughly a few hundred MB in total. These are cached for later runs.
-
-`rapidocr` and `onnxruntime` are pinned in `requirements.txt` on purpose: newer versions break Pix2Text's imports alongside PyTorch 2.4.1.
+The first run downloads model weights (Whisper from OpenAI). These are cached for later runs.
 
 ---
 
@@ -138,7 +124,7 @@ The first run downloads model weights (Whisper from OpenAI, Pix2Text from Huggin
 streamlit run app.py
 ```
 
-Choose **Upload a file** or **Paste a link** (YouTube and other sites supported by yt-dlp; single videos up to 60 minutes), pick a Whisper model size, and press **Generate PDF**. A short lecture takes a few minutes on CPU (about 2 to 3 minutes for a 4-minute video in testing; OCR and Whisper dominate).
+Choose **Upload a file** or **Paste a link** (YouTube and other sites supported by yt-dlp; single videos up to 60 minutes), pick a Whisper model size, and press **Generate PDF**. A short lecture takes a few minutes on CPU.
 
 ### Command line
 
@@ -165,10 +151,11 @@ The web app keeps nothing from your video on disk. Each run works in a temporary
 
 ## ⚠️ Known Limitations
 
-* **Handwritten prose** is often misread, and clipped lines at the edge of the frame are garbled. Handwritten formulas are much better, and the board image is always included in the PDF.
-* **Figures are not detected.** Diagrams and graphs appear in the board snapshot, but are not cropped out or described, and the OCR silently skips them.
+* **Board writing is not searchable.** It appears only as images; there is no text or equation recognition.
+* **Alignment is time-based.** A snapshot is matched to the speech just before it, so an explanation given well before or after the writing lands next to a neighbouring image. Long stretches with no board change produce long passages of text.
 * **Capture heuristics** are tuned on a few videos. When a hand covers the board for long stretches, a snapshot may still include it, and a snapshot can catch a page mid-flip.
 * **Speaker labels** come from a simple loudness heuristic and are unreliable; the PDF only shows a label when the speaker differs from the dominant one.
+* **Intro filtering is colour-based.** A face camera against a wall the same colour as the board can slip through, and content on a very differently coloured background than the main board is skipped.
 * **Board detection** falls back to the full frame when no clear rectangular board is found (typical for screen recordings and close-up paper shots).
 
 ---
@@ -178,11 +165,11 @@ The web app keeps nothing from your video on disk. Each run works in a temporary
 - [x] **Milestone 1: Pipeline Specification & Feasibility Audit**
 - [x] **Milestone 2: Video Extraction & Keyframe Capture PoC**
   - Ink-based stability detection and hand-aware progress snapshots (replaced the originally planned MediaPipe/MOG2 approach).
-- [x] **Milestone 3: Transcription, OCR & Alignment**
-  - Whisper word timestamps, line segmentation, Pix2Text LaTeX OCR, keyframe-to-speech placement.
+- [x] **Milestone 3: Transcription & Alignment**
+  - Whisper word timestamps and keyframe-to-speech alignment. LaTeX OCR was prototyped and removed for poor accuracy on handwriting.
 - [x] **Milestone 4: Study PDF & Web UI**
   - Streamlit front end with upload/link input; PDF generated from a decoupled `storyboard.json`.
-- [ ] **Future work:** figure detection and cropping, SymPy validation of OCR'd LaTeX, perceptual-hash deduplication, lecturer masking, bidirectional video seeking.
+- [ ] **Future work:** perceptual-hash deduplication, lecturer masking, bidirectional video seeking.
 
 ---
 

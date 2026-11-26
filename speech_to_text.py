@@ -1,4 +1,3 @@
-import json
 import os
 import shutil
 import wave
@@ -161,7 +160,7 @@ class LectureTranscriber:
 
         return sentences
 
-    def export_transcripts(self, sentences, output_dir, file_stem: str, keyframes_dir: str = None, blocks_dir: str = None):
+    def export_transcripts(self, sentences, output_dir, file_stem: str, keyframes_dir: str = None):
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -196,12 +195,6 @@ class LectureTranscriber:
                     f.write(f"\n> 🖼️ **Board Snapshot Captured at {self._format_timestamp(kf_sec)}:**\n")
                     f.write(f"> ![{kf_path.stem}]({rel_path.replace(os.sep, '/')})\n\n")
 
-                    # Append the OCR'd board text for this snapshot, if block OCR was run
-                    blocks_json = Path(blocks_dir) / kf_path.stem / "blocks.json" if blocks_dir else None
-                    if blocks_json and blocks_json.exists():
-                        board_text = [b["text"] for b in json.loads(blocks_json.read_text(encoding="utf-8")) if b.get("text")]
-                        if board_text:
-                            f.write("**Board text (OCR):**\n\n" + "\n\n".join(board_text) + "\n\n")
 
         print(f"[+] Storyboard & transcripts saved successfully:")
         print(f"    - Markdown Storyboard: {md_file.resolve()}")

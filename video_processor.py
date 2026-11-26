@@ -29,7 +29,7 @@ class VideoProcessor:
         max_width: int = 1280
     ) -> Path:
         """
-        Condenses video to low FPS (for vision/OCR) and standard resolution.
+        Condenses video to low FPS (for vision) and standard resolution.
         """
         src = Path(input_path)
         dest = Path(output_path)
