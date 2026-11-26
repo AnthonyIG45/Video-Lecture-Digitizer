@@ -10,8 +10,9 @@ if ffmpeg_dir not in os.environ["PATH"]:
 from video_processor import VideoProcessor
 from speech_to_text import LectureTranscriber
 from extractor import BoardExtractor
-from board_segmenter import BoardSegmenter
-from block_ocr import BlockOCR
+# Board OCR is disabled for now (math handwriting was too unreliable)
+# from board_segmenter import BoardSegmenter
+# from block_ocr import BlockOCR
 from storyboard import write_storyboard
 
 
@@ -51,14 +52,14 @@ def run_pipeline(
     storyboard_file = processed / "storyboards" / f"{stem}.json"
 
     # Step 1: Extract 16kHz audio
-    progress("[1/5] Extracting 16kHz mono audio for Whisper...")
+    progress("[1/4] Extracting 16kHz mono audio for Whisper...")
     VideoProcessor.extract_audio_for_stt(
         input_path=str(video_path),
         output_path=str(audio_file)
     )
 
     # Step 2: Condense video to 4 FPS & run Feature Extraction (Board ROI + SSIM Keyframes)
-    progress("[2/5] Normalizing video & extracting motion-settled keyframes...")
+    progress("[2/4] Normalizing video & extracting motion-settled keyframes...")
     VideoProcessor.normalize_video(
         input_path=str(video_path),
         output_path=str(norm_video_file),
@@ -75,36 +76,36 @@ def run_pipeline(
         stability_duration_sec=3.0
     )
 
-    # Step 3: Split each keyframe into line blocks and OCR them (Pix2Text)
-    progress("[3/5] Segmenting board blocks & running OCR...")
-    BoardSegmenter(ignore_boxes=ignore_boxes).process_keyframes(
-        keyframes_dir=str(keyframe_dir),
-        output_dir=str(blocks_dir)
-    )
-    BlockOCR().process_blocks(
-        blocks_dir=str(blocks_dir),
-        keyframes_dir=str(keyframe_dir)
-    )
+    # Board OCR (disabled for now; uncomment along with the imports above to restore)
+    # progress("[3/5] Segmenting board blocks & running OCR...")
+    # BoardSegmenter(ignore_boxes=ignore_boxes).process_keyframes(
+    #     keyframes_dir=str(keyframe_dir),
+    #     output_dir=str(blocks_dir)
+    # )
+    # BlockOCR().process_blocks(
+    #     blocks_dir=str(blocks_dir),
+    #     keyframes_dir=str(keyframe_dir)
+    # )
 
-    # Step 4: Transcribe with Whisper (with speaker diarization & pause segmentation)
-    progress(f"[4/5] Transcribing with Whisper ('{whisper_model}')...")
+    # Step 3: Transcribe with Whisper (with speaker diarization & sentence segmentation)
+    progress(f"[3/4] Transcribing with Whisper ('{whisper_model}')...")
     transcriber = LectureTranscriber(model_size=whisper_model)
-    paragraphs = transcriber.transcribe(
+    sentences = transcriber.transcribe(
         audio_or_video_path=str(audio_file),
         pause_threshold_sec=pause_threshold
     )
 
-    # Step 5: Export Unified Storyboard (Markdown mapping transcript + keyframes + board OCR)
-    progress("[5/5] Generating unified multimedia storyboard...")
+    # Step 4: Export Unified Storyboard (transcript split at the board snapshot times)
+    progress("[4/4] Matching board snapshots to the transcript...")
     transcriber.export_transcripts(
-        paragraphs=paragraphs,
+        sentences=sentences,
         output_dir=transcripts_dir,
         file_stem=stem,
         keyframes_dir=str(keyframe_dir),
         blocks_dir=str(blocks_dir)
     )
     return write_storyboard(
-        paragraphs=paragraphs,
+        sentences=sentences,
         keyframes_dir=keyframe_dir,
         blocks_dir=blocks_dir,
         output_path=storyboard_file,

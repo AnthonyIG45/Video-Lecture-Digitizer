@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import imageio_ffmpeg
 
-from storyboard import index_keyframes, place_keyframes
+from storyboard import build_sections, index_keyframes
 
 # Ensure ffmpeg binary is resolved for Whisper
 ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
@@ -71,6 +71,32 @@ def analyze_segment_acoustics(audio_path: str, start_sec: float, end_sec: float)
     return "Professor"
 
 
+def split_sentences(words: list, speaker: str, max_sentence_sec: float = 15.0) -> list:
+    """
+    Groups timed words into sentences, the unit that gets matched to board snapshots. Whisper
+    sometimes goes a long way without punctuation, so a run longer than `max_sentence_sec` is also
+    broken at the next comma, or regardless at one and a half times that length.
+    """
+    sentences, current = [], []
+    for i, w in enumerate(words):
+        current.append(w)
+        length = w["end"] - current[0]["start"]
+        if (
+            i == len(words) - 1
+            or w["word"].endswith((".", "?", "!"))
+            or (length >= max_sentence_sec and w["word"].endswith(","))
+            or length >= 1.5 * max_sentence_sec
+        ):
+            sentences.append({
+                "start": current[0]["start"],
+                "end": w["end"],
+                "speaker": speaker,
+                "text": " ".join(c["word"] for c in current),
+            })
+            current = []
+    return sentences
+
+
 class LectureTranscriber:
     def __init__(self, model_size: str = "base", device: str = None):
         print(f"[*] Initializing Whisper model: '{model_size}'...")
@@ -116,78 +142,56 @@ class LectureTranscriber:
                 })
 
         if not all_words:
-            return [{"start": segments[0]["start"], "end": segments[-1]["end"], "speaker": "Professor", "text": result.get("text", "")}]
+            # No word timings: fall back to Whisper's own segments
+            return [{"start": s["start"], "end": s["end"], "speaker": "Professor", "text": s["text"].strip()}
+                    for s in segments]
 
-        paragraphs = []
-        current_words = []
-        para_start = all_words[0]["start"]
-        last_word_end = all_words[0]["end"]
+        # Break at pauses first (the speaker is judged over each uninterrupted stretch), then
+        # into sentences within each stretch
+        stretches = [[all_words[0]]]
+        for previous, item in zip(all_words, all_words[1:]):
+            if item["start"] - previous["end"] >= pause_threshold_sec:
+                stretches.append([])
+            stretches[-1].append(item)
 
-        for item in all_words:
-            word = item["word"]
-            start = item["start"]
-            end = item["end"]
+        sentences = []
+        for words in stretches:
+            speaker_tag = analyze_segment_acoustics(str(media_path), words[0]["start"], words[-1]["end"])
+            sentences += split_sentences(words, speaker_tag)
 
-            silence_gap = start - last_word_end
+        return sentences
 
-            if silence_gap >= pause_threshold_sec and current_words:
-                # Classify speaker for the completed paragraph block
-                speaker_tag = analyze_segment_acoustics(str(media_path), para_start, last_word_end)
-                paragraphs.append({
-                    "start": para_start,
-                    "end": last_word_end,
-                    "speaker": speaker_tag,
-                    "text": " ".join(current_words)
-                })
-                current_words = [word]
-                para_start = start
-            else:
-                current_words.append(word)
-
-            last_word_end = end
-
-        if current_words:
-            speaker_tag = analyze_segment_acoustics(str(media_path), para_start, last_word_end)
-            paragraphs.append({
-                "start": para_start,
-                "end": last_word_end,
-                "speaker": speaker_tag,
-                "text": " ".join(current_words)
-            })
-
-        return paragraphs
-
-    def export_transcripts(self, paragraphs, output_dir, file_stem: str, keyframes_dir: str = None, blocks_dir: str = None):
+    def export_transcripts(self, sentences, output_dir, file_stem: str, keyframes_dir: str = None, blocks_dir: str = None):
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
 
         txt_file = out_dir / f"{file_stem}_transcript.txt"
         md_file = out_dir / f"{file_stem}_transcript.md"
 
-        # Index available keyframes by their exact timestamp in seconds
-        keyframe_map = index_keyframes(keyframes_dir)
+        sections = build_sections(sentences, index_keyframes(keyframes_dir))
 
         # Plain text export with speaker labels
         with open(txt_file, "w", encoding="utf-8") as f:
-            for p in paragraphs:
-                f.write(f"[{p['speaker']}] {p['text']}\n\n")
+            for p in sections:
+                if p["text"]:
+                    f.write(f"[{p['speaker']}] {p['text']}\n\n")
 
         # Formatted Markdown Storyboard export combining audio & visual snapshots
         with open(md_file, "w", encoding="utf-8") as f:
             f.write(f"# Lecture Storyboard: {file_stem}\n\n---\n\n")
 
-            keyframes_by_paragraph = place_keyframes(paragraphs, keyframe_map)
-
-            for para_idx, p in enumerate(paragraphs):
+            for p in sections:
                 ts = f"**[{self._format_timestamp(p['start'])} - {self._format_timestamp(p['end'])}]**"
                 
                 # Write transcript block with speaker tag
-                if "Student" in p["speaker"]:
+                if not p["text"]:
+                    pass
+                elif "Student" in p["speaker"]:
                     f.write(f"{ts} 🎙️ *[Student Q&A]*:\n> {p['text']}\n\n")
                 else:
                     f.write(f"{ts} **[Professor]**:\n{p['text']}\n\n")
 
-                for kf_sec, kf_path in keyframes_by_paragraph.get(para_idx, []):
+                for kf_sec, kf_path in p["snapshots"]:
                     rel_path = os.path.relpath(kf_path, out_dir.parent)
                     f.write(f"\n> 🖼️ **Board Snapshot Captured at {self._format_timestamp(kf_sec)}:**\n")
                     f.write(f"> ![{kf_path.stem}]({rel_path.replace(os.sep, '/')})\n\n")

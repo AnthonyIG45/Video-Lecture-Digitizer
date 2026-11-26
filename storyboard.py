@@ -9,7 +9,7 @@ storyboard.json layout (all image paths are relative to the JSON file's folder):
   "source": "where the video came from",
   "sections": [
     {
-      "start": 0.0, "end": 21.3, "speaker": "Professor", "text": "transcript paragraph",
+      "start": 0.0, "end": 21.3, "speaker": "Professor", "text": "what was said",
       "snapshots": [
         {"time": 3, "image": "../keyframes/x/keyframe_00m_03s.jpg",
          "blocks": [{"text": "OCR text/LaTeX", "image": "../blocks/x/keyframe_00m_03s/block01.png"}]}
@@ -17,6 +17,9 @@ storyboard.json layout (all image paths are relative to the JSON file's folder):
     }
   ]
 }
+
+A section is the speech leading up to a board snapshot, followed by that snapshot. "blocks" is
+empty while board OCR is disabled.
 """
 import json
 import os
@@ -38,20 +41,45 @@ def index_keyframes(keyframes_dir) -> dict:
     return keyframe_map
 
 
-def place_keyframes(paragraphs: list, keyframe_map: dict) -> dict:
+def build_sections(sentences: list, keyframe_map: dict) -> list:
     """
-    Assigns every keyframe to the latest paragraph that started at or before it (the first paragraph
-    if it precedes all speech), so no snapshot is dropped. Returns {paragraph index: [(seconds, path)]}.
+    Splits the transcript at the snapshot times. A snapshot shows the writing that went up while the
+    preceding speech was being said, so each sentence goes with the first snapshot taken at or after
+    its midpoint. A speaker change also starts a new section. No sentence or snapshot is dropped:
+    speech after the last snapshot forms a section without one, and snapshots with no new speech
+    between them share a section.
     """
-    placed = {}
+    sections = []
+
+    def new_section(start, end, speaker, text) -> None:
+        sections.append({"start": float(start), "end": float(end), "speaker": speaker, "text": text, "snapshots": []})
+
+    def add_speech(group: list) -> None:
+        runs = []
+        for s in group:
+            if runs and runs[-1][-1]["speaker"] == s["speaker"]:
+                runs[-1].append(s)
+            else:
+                runs.append([s])
+        for run in runs:
+            new_section(run[0]["start"], run[-1]["end"], run[0]["speaker"], " ".join(s["text"] for s in run))
+
+    pending = list(sentences)
     for kf_sec, kf_path in sorted(keyframe_map.items()):
-        idx = max((i for i, p in enumerate(paragraphs) if p["start"] <= kf_sec), default=0)
-        placed.setdefault(idx, []).append((kf_sec, kf_path))
-    return placed
+        count = 0
+        while count < len(pending) and (pending[count]["start"] + pending[count]["end"]) / 2 <= kf_sec:
+            count += 1
+        add_speech(pending[:count])
+        pending = pending[count:]
+        if not sections:  # snapshot taken before any speech
+            new_section(kf_sec, kf_sec, "", "")
+        sections[-1]["snapshots"].append((kf_sec, kf_path))
+    add_speech(pending)
+    return sections
 
 
 def write_storyboard(
-    paragraphs: list,
+    sentences: list,
     keyframes_dir,
     blocks_dir,
     output_path,
@@ -65,18 +93,10 @@ def write_storyboard(
     def rel(path) -> str:
         return os.path.relpath(path, out.parent.resolve()).replace(os.sep, "/")
 
-    keyframe_map = index_keyframes(keyframes_dir)
-    placed = place_keyframes(paragraphs, keyframe_map)
-
-    # Snapshots with no transcript at all still need a section to live in
-    if not paragraphs and keyframe_map:
-        paragraphs = [{"start": 0.0, "end": 0.0, "speaker": "", "text": ""}]
-        placed = place_keyframes(paragraphs, keyframe_map)
-
-    sections = []
-    for i, p in enumerate(paragraphs):
+    sections = build_sections(sentences, index_keyframes(keyframes_dir))
+    for section in sections:
         snapshots = []
-        for kf_sec, kf_path in placed.get(i, []):
+        for kf_sec, kf_path in section["snapshots"]:
             blocks = []
             blocks_json = Path(blocks_dir) / kf_path.stem / "blocks.json" if blocks_dir else None
             if blocks_json and blocks_json.exists():
@@ -84,13 +104,7 @@ def write_storyboard(
                     blocks.append({"text": b.get("text", ""), "image": rel(blocks_json.parent.resolve() / b["image"])})
             snapshots.append({"time": kf_sec, "image": rel(kf_path), "blocks": blocks})
 
-        sections.append({
-            "start": float(p["start"]),
-            "end": float(p["end"]),
-            "speaker": p["speaker"],
-            "text": p["text"],
-            "snapshots": snapshots,
-        })
+        section["snapshots"] = snapshots
 
     data = {"version": STORYBOARD_VERSION, "title": title, "source": source, "sections": sections}
     out.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")

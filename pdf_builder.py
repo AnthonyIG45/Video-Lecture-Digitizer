@@ -120,7 +120,7 @@ def _snapshot_flowables(snapshot: dict, base_dir: Path, styles: dict, frame_w: f
     else:
         head.append(Paragraph("(snapshot image not found)", styles["mono"]))
 
-    flowables = [KeepTogether(head)]  # never leave the caption stranded away from its image
+    flowables = list(head)
 
     ocr_flowables = []
     for block in snapshot.get("blocks", []):
@@ -170,11 +170,15 @@ def build_pdf(storyboard_path, output_path=None) -> Path:
             text = f"<i>[{escape(speaker)}]</i> {text}"
         if text:
             header.append(Paragraph(text, styles["body"]))
-        story.append(KeepTogether(header))
+        else:
+            header = []  # a snapshot with no speech of its own needs no time heading
 
-        for snapshot in section.get("snapshots", []):
-            story += _snapshot_flowables(snapshot, base_dir, styles, frame_w)
-            story.append(Spacer(1, 8))
+        snapshots = [_snapshot_flowables(s, base_dir, styles, frame_w) for s in section.get("snapshots", [])]
+        # Keep the speech on the same page as the board it leads up to
+        story.append(KeepTogether(header + (snapshots[0] if snapshots else [])))
+        for flowables in snapshots[1:]:
+            story.append(KeepTogether(flowables))
+        story.append(Spacer(1, 8))
 
     def footer(canvas, doc_):
         canvas.saveState()

@@ -14,8 +14,8 @@ from workspace import new_run_dir
 st.set_page_config(page_title="Lecture to PDF", page_icon="📝")
 st.title("Lecture Video → Study PDF")
 st.caption(
-    "Upload a lecture video or paste a link. You'll get a PDF with the transcript, "
-    "the board snapshots, and the writing on the board as text."
+    "Upload a lecture video or paste a link. You'll get a PDF with the transcript "
+    "and board snapshots placed where they were being talked about."
 )
 
 with st.sidebar:
