@@ -10,9 +10,12 @@ def flatten_background(gray: np.ndarray) -> np.ndarray:
     if np.median(gray) < 110:
         gray = 255 - gray
 
-    # Divide by a heavily blurred copy to flatten the background
-    sigma = max(gray.shape) / 30
-    background = cv2.GaussianBlur(gray, (0, 0), sigmaX=sigma)
+    # Divide by a heavily blurred copy to flatten the background. The blur is done on a quarter-size
+    # copy: it looks the same at this strength and is many times faster
+    h, w = gray.shape
+    small = cv2.resize(gray, (max(1, w // 4), max(1, h // 4)), interpolation=cv2.INTER_AREA)
+    blurred = cv2.GaussianBlur(small, (0, 0), sigmaX=max(gray.shape) / 120)
+    background = cv2.resize(blurred, (w, h), interpolation=cv2.INTER_LINEAR)
     return cv2.divide(gray, background, scale=255)
 
 
