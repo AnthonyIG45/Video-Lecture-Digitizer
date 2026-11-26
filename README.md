@@ -1,178 +1,83 @@
-# SynchroBoard: Multimodal Lecture Video Digitization & Audio-Visual Alignment
+# SynchroBoard: Lecture Video to Study PDF
 
-[![Python Version](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Framework](https://img.shields.io/badge/Architecture-Modular%20Pipeline-brightgreen.svg)]()
+Senior capstone project. SynchroBoard turns a recorded lecture into a study PDF that places each image of the board right after the speech that goes with it. Give it a video file or a YouTube link.
 
-> **Senior Capstone Proof-of-Concept**  
-> An automated pipeline that turns a recorded chalk/whiteboard lecture into a study PDF. Give it a video file or a YouTube link; it transcribes the speech, captures each new state of the board, and places each board image right after the speech it goes with.
+## Features
 
----
+* Upload a video (`.mp4`, `.mov`, `.mkv`, `.webm`, `.m4v`; up to 1 GB) or paste a link (single videos up to 60 minutes)
+* Speech transcription with Whisper (English; choose the `tiny`, `base` or `small` model)
+* Automatic board snapshots when the writing changes, including videos where the writer's hand stays in frame
+* Board region detection that skips intros and face-camera shots
+* Transcript split at the snapshot times, so images sit next to the matching explanation
+* Downloadable PDF with timestamps
+* Temporary files are deleted after each run
 
-## 📑 Table of Contents
-- [Problem Overview](#-problem-overview)
-- [How It Works](#-how-it-works)
-- [Project Structure](#-project-structure)
-- [Installation & Setup](#-installation--setup)
-- [Usage](#-usage)
-- [Privacy & Storage](#-privacy--storage)
-- [Known Limitations](#-known-limitations)
-- [Roadmap](#-roadmap)
-- [License](#-license)
+## Setup
 
----
+**Requirements:** Python 3.11 or 3.12 (developed on 3.11.9, Windows). No GPU or separate FFmpeg install is needed.
 
-## 🎯 Problem Overview
-
-STEM lecture videos present a dual-modality cognitive load: students struggle to simultaneously copy dense whiteboard derivations and follow spoken conceptual explanations. Digitizing raw lecture video is difficult due to:
-1. **Dynamic Lecturer Occlusion:** The instructor continually writes, steps in front of derivations, and introduces rapid motion artifacts.
-2. **Stroke Instability:** Writing is an incremental process. Extracting video frames mid-stroke produces fragmented, unintelligible equations.
-3. **Temporal Lead/Lag Discrepancies:** Instructors rarely speak math symbols simultaneously with writing. Explanations either precede writing (prospective) or follow completion (retrospective).
-
-**SynchroBoard** addresses these by capturing the board only when its writing has reached a new state (and, when the lecturer's hand never leaves the frame, by picking the clearest recent frame), splitting the transcript at the snapshot times so each image follows the speech it accompanies. Board writing is kept as images; it is not converted to text, because handwritten math recognition proved too unreliable.
-
----
-
-## ⚙️ How It Works
-
-```
-        Video file or link (yt-dlp)
-                    |
-      +-------------+--------------+
-      v                            v
- 16 kHz mono audio            4 fps normalized video
-      |                            |
-      v                            v
- Whisper transcription       Keyframe extraction (ink-based)
- (word timestamps,           - board changes judged on the ink
-  split into sentences)        mask, not raw pixels
-      |                      - "settled" trigger + "progress"
-      |                        trigger for hand-in-frame video
-      |                            |
-      +-------------+--------------+
-                    v
-             storyboard.json          <-- the only hand-off
-                    |
-         +----------+-----------+
-         v                      v
-   pdf_builder.py        app.py (Streamlit)
-```
-
-1. **Audio:** FFmpeg (bundled through `imageio-ffmpeg`) extracts 16 kHz mono audio; `openai-whisper` produces word-level timestamps that are grouped into sentences.
-2. **Keyframes** (`extractor.py`, `ink.py`): frames spread over the whole video determine the board's background colour and region, and frames that don't show that surface (intros, face camera) are skipped. The board region is analyzed as an ink mask that is robust to lighting flicker and noise. A snapshot is saved when the ink has stayed unchanged for 3 s, or, if the writing never settles, when 15 s have passed. A snapshot is kept only if at least 10% of the ink changed or a noticeable amount of new ink appeared. In the latter case the least-occluded recent frame (smallest hand/pen blob) is used. Blank boards and unchanged states are skipped.
-3. **Storyboard** (`storyboard.py`): the transcript is split at the snapshot times. Each sentence goes with the first snapshot taken at or after its midpoint, and everything is written to `storyboard.json`.
-4. **PDF** (`pdf_builder.py`): ReportLab layout alternating each stretch of speech with the board snapshot that follows it.
-
-The PDF builder and the UI know nothing about the processing pipeline. They only read `storyboard.json` (layout documented in [storyboard.py](storyboard.py)), so either can be replaced independently.
-
----
-
-## 📂 Project Structure
-
-```plaintext
-Video-Lecture-Digitizer/
-├── app.py               # Streamlit UI: upload a file or paste a link, get a PDF
-├── main.py              # run_pipeline(): video -> storyboard.json (also runnable directly)
-├── video_source.py      # Saves an upload or downloads a link (yt-dlp) to a local file
-├── video_processor.py   # FFmpeg: audio extraction and 4 fps normalization
-├── extractor.py         # Board ROI detection and ink-based keyframe extraction
-├── ink.py               # Shared ink-mask / background-flattening helpers
-├── speech_to_text.py    # Whisper transcription and Markdown storyboard export
-├── storyboard.py        # storyboard.json contract, transcript/snapshot alignment
-├── pdf_builder.py       # storyboard.json -> PDF
-├── workspace.py         # Per-instance temporary storage that is deleted on exit
-├── .streamlit/config.toml
-├── requirements.txt
-└── data/
-    ├── raw/             # Source videos used for command-line runs
-    └── processed/       # Command-line outputs (git-ignored)
-```
-
----
-
-## ⚡ Installation & Setup
-
-### Prerequisites
-* Python 3.10 or higher (developed on 3.11)
-* No separate FFmpeg install is needed; a copy is bundled through `imageio-ffmpeg`
-* CPU is enough. A GPU is not required
-
-### Setup
-
-```bash
-# 1. Clone
+```powershell
 git clone https://github.com/AnthonyIG45/Video-Lecture-Digitizer.git
 cd Video-Lecture-Digitizer
-
-# 2. Create and activate a virtual environment
 python -m venv .venv
-source .venv/bin/activate      # On Windows: .\.venv\Scripts\activate
-
-# 3. Install dependencies (CPU build of PyTorch is pulled from the PyTorch index)
+.\.venv\Scripts\Activate.ps1      # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-The first run downloads model weights (Whisper from OpenAI). These are cached for later runs.
+* If `pip` fails with a certificate error, add `--use-feature=truststore`.
+* `requirements.txt` pins the CPU build of PyTorch (`+cpu`), which is for Windows and Linux. On macOS, change that line to `torch==2.4.1`.
+* The first run downloads the Whisper model, which is cached afterwards.
 
----
+## Usage
 
-## 🚀 Usage
-
-### Web app
-
-```bash
+```powershell
 streamlit run app.py
 ```
 
-Choose **Upload a file** or **Paste a link** (YouTube and other sites supported by yt-dlp; single videos up to 60 minutes), pick a Whisper model size, and press **Generate PDF**. A short lecture takes a few minutes on CPU.
+Choose **Upload a file** or **Paste a link**, pick a speech model in the sidebar, press **Generate PDF**, then download the result.
 
-### Command line
-
-Set `SOURCE_VIDEO` at the bottom of `main.py` and run:
-
-```bash
-python main.py
-```
-
-This writes intermediate files under `data/processed/` and a `storyboard.json` under `data/processed/storyboards/`. Build a PDF from it with:
+To run without the web app, set `SOURCE_VIDEO` at the bottom of `main.py` and run `python main.py`. Output goes to `data/processed/`. Build the PDF from the resulting storyboard:
 
 ```python
 from pdf_builder import build_pdf
 build_pdf("data/processed/storyboards/<video-name>.json")
 ```
 
----
+## How It Works
 
-## 🔒 Privacy & Storage
+```
+Video file or link
+   |-- audio --> Whisper --> timed sentences ----------.
+   |                                                    +--> storyboard.json --> PDF
+   '-- 4 fps video --> board detection --> snapshots --'
+```
 
-The web app keeps nothing from your video on disk. Each run works in a temporary folder that is deleted as soon as the PDF is built, and every instance's working directory is removed when the app exits (leftovers from a hard-killed instance are swept on the next start). The finished PDF lives in memory for the download button only. Only model weights are cached between runs.
+1. **Audio** is extracted as 16 kHz mono and transcribed with word timestamps, then grouped into sentences.
+2. **Board detection** samples 40 frames across the video to learn the board's background colour and region. Frames that don't show that surface are skipped.
+3. **Snapshots** are based on an "ink mask" of the writing. One is considered when the board has been still for 3 seconds, or every 15 seconds during continuous writing (preferring a frame without a hand in the way). It is kept only if enough writing changed.
+4. **Alignment:** each sentence goes with the first snapshot taken at or after the sentence's midpoint.
+5. **PDF:** each passage of speech is followed by its board snapshot.
 
----
+## Project Structure
 
-## ⚠️ Known Limitations
+| File | Purpose |
+|---|---|
+| `app.py` | Streamlit web interface |
+| `main.py` | Runs the processing pipeline |
+| `video_source.py` | Saves uploads and downloads links |
+| `video_processor.py` | Audio extraction and video downsampling |
+| `extractor.py` | Board detection and snapshot capture |
+| `ink.py` | Ink mask helpers |
+| `speech_to_text.py` | Transcription and transcript export |
+| `storyboard.py` | Matches snapshots to speech; defines `storyboard.json` |
+| `pdf_builder.py` | Builds the PDF |
+| `workspace.py` | Temporary storage cleanup |
+| `data/raw/` | Sample videos |
 
-* **Board writing is not searchable.** It appears only as images; there is no text or equation recognition.
-* **Alignment is time-based.** A snapshot is matched to the speech just before it, so an explanation given well before or after the writing lands next to a neighbouring image. Long stretches with no board change produce long passages of text.
-* **Capture heuristics** are tuned on a few videos. When a hand covers the board for long stretches, a snapshot may still include it, and a snapshot can catch a page mid-flip.
-* **Speaker labels** come from a simple loudness heuristic and are unreliable; the PDF only shows a label when the speaker differs from the dominant one.
-* **Intro filtering is colour-based.** A face camera against a wall the same colour as the board can slip through, and content on a very differently coloured background than the main board is skipped.
-* **Board detection** falls back to the full frame when no clear rectangular board is found (typical for screen recordings and close-up paper shots).
+## Limitations
 
----
-
-## 🗺 Roadmap
-
-- [x] **Milestone 1: Pipeline Specification & Feasibility Audit**
-- [x] **Milestone 2: Video Extraction & Keyframe Capture PoC**
-  - Ink-based stability detection and hand-aware progress snapshots (replaced the originally planned MediaPipe/MOG2 approach).
-- [x] **Milestone 3: Transcription & Alignment**
-  - Whisper word timestamps and keyframe-to-speech alignment. LaTeX OCR was prototyped and removed for poor accuracy on handwriting.
-- [x] **Milestone 4: Study PDF & Web UI**
-  - Streamlit front end with upload/link input; PDF generated from a decoupled `storyboard.json`.
-- [ ] **Future work:** perceptual-hash deduplication, lecturer masking, bidirectional video seeking.
-
----
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+* Board writing appears only as images. It is not converted to text or equations (this was prototyped, but handwritten math recognition was too unreliable).
+* Snapshot settings are tuned on only a few videos, so some videos produce too many or too few.
+* Intro filtering is based on colour. A wall similar to the board colour can slip through, and content on a very different background may be skipped.
+* Alignment is based on time. An explanation given well before or after the writing can land beside a neighbouring image.
+* Speaker labels come from a simple loudness heuristic and are unreliable.
